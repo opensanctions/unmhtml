@@ -64,8 +64,7 @@ html = to_standalone_html(
 )
 ```
 
-The contract is reduction, not isolation: the output makes no network
-requests, but this is defense in depth, not a sandbox — display untrusted
+The contract is reduction, not isolation: display untrusted
 output in a sandboxed context of your own, such as a sandboxed iframe
 without `allow-scripts`, combined with a Content-Security-Policy.
 
@@ -81,10 +80,9 @@ without `allow-scripts`, combined with a Content-Security-Policy.
   document as one self-contained HTML string
 
 The output is an HTML fragment: `html`/`head`/`body` wrappers and head
-furniture (`title`, `meta`, `link`, `base`) are removed and the original
+furniture are removed and the original
 doctype is re-emitted. HTML comments are removed, relative anchor targets
-are made absolute against `base_url`, and every anchor carries
-`rel="noopener noreferrer"`.
+are made absolute against `base_url`.
 
 ## Requirements
 
