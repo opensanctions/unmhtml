@@ -1,11 +1,16 @@
 [project]
 name = "unmhtml"
 version = "0.4.0"
-description = "MHTML to HTML converter library with nh3-based sanitization"
+description = "Convert captured web pages into self-contained HTML documents that preserve their original appearance."
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 dependencies = [
+    "ada-url>=4.1.2",
+    "defusedxml>=0.7.1",
     "nh3>=0.3.7",
+    "selectolax>=1.0.2",
+    "srcset>=1.0.0",
+    "tinycss2>=1.5.1",
 ]
 authors = [
     {name = "Johan Schuijt"}
@@ -19,8 +24,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",

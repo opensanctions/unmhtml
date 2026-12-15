@@ -137,3 +137,8 @@ def sample_resources():
         "https://example.com/pattern.png": Resource(PNG_BYTES, "image/png"),
         "https://example.com/fonts/body.woff": Resource(WOFF_BYTES, "font/woff"),
     }
+
+
+def page(body: str = "", *, head: str = "") -> str:
+    """Expected document around the content under test."""
+    return f'<html><head><meta charset="utf-8">{head}</head><body>{body}</body></html>'

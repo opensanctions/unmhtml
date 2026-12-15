@@ -2,20 +2,15 @@
 
 import base64
 import re
+from html import unescape
 
 import pytest
 
-from unmhtml import Document, Resource, Security, load_mhtml, to_standalone_html
+from unmhtml import Document, Resource, load_mhtml, to_standalone_html
 
-from .conftest import JPEG_BYTES, PNG_BYTES
+from .conftest import JPEG_BYTES, PNG_BYTES, page
 
 BASE_URL = "https://example.com/page.html"
-
-UNSAFE = Security(
-    remove_javascript=False,
-    sanitize_css=False,
-    disable_forms=False,
-)
 
 PNG_DATA_URI = "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode()
 
@@ -94,7 +89,9 @@ class TestDocumentEmbedding:
             resources={"https://example.com/empty.css": Resource(b"", "text/css")},
             base_url=BASE_URL,
         )
-        assert to_standalone_html(document) == '<style type="text/css">\n\n</style>'
+        assert to_standalone_html(document) == page(
+            head='<style type="text/css">\n\n</style>'
+        )
 
     def test_css_rewritten_as_stylesheet_but_not_as_opaque_resource(self):
         css = b"p{background:url(bg.png)}"
@@ -266,8 +263,7 @@ class TestUnresolvedReferences:
 
 
 class TestEmbeddingOrder:
-    """Embedding runs before CSS sanitization, so resolvable references
-    survive the sanitizer instead of being stripped as external URLs."""
+    """CSS references are resolved in context before HTML sanitization."""
 
     def test_absolute_css_url_embedded_not_stripped(self, sample_resources):
         html = "<style>.hero { background: url('https://example.com/pattern.png'); }</style>"
@@ -290,7 +286,7 @@ class TestEmbeddingOrder:
 
         assert f"url({PNG_DATA_URI})" in result
 
-    def test_post_embed_sanitizer_strips_unembedded_imports(self, sample_resources):
+    def test_unresolved_imports_removed(self, sample_resources):
         html = '<head><link rel="stylesheet" href="style.css"></head>'
         css = '@import url("https://example.com/other.css");\nbody { color: red; }'
         resources = dict(sample_resources)
@@ -317,7 +313,9 @@ class TestEmbeddingOrder:
             Document(html=html, resources=resources, base_url=BASE_URL)
         )
 
-        embedded = re.search(r'@import url\((data:text/css;base64,[^")]+)\)', result)
+        embedded = re.search(
+            r'@import/\*\*/ url\((data:text/css;base64,[^")]+)\)', result
+        )
         assert embedded is not None
         decoded = base64.b64decode(embedded.group(1).partition(",")[2]).decode()
         assert f"url({PNG_DATA_URI})" in decoded
@@ -326,8 +324,7 @@ class TestEmbeddingOrder:
 
 
 class TestSanitizationInvariant:
-    """The security invariant: after conversion, no CSS url() survives that
-    could make a network request, whatever the inputs contain."""
+    """Embedded URLs must survive HTML serialization as intended."""
 
     NON_DATA_URL = re.compile(r'url\s*\(\s*["\']?(?!data:|#)([^"\')\s]+)')
 
@@ -342,7 +339,7 @@ class TestSanitizationInvariant:
         )
         result = to_standalone_html(document)
 
-        assert not self.NON_DATA_URL.findall(result)
+        assert not self.NON_DATA_URL.findall(unescape(result))
         assert "evil.example" not in result
 
     def test_hostile_css_cannot_leave_requests_behind(self):
@@ -358,12 +355,12 @@ class TestSanitizationInvariant:
             Document(html=hostile, base_url="https://good.com/")
         )
 
-        assert not self.NON_DATA_URL.findall(result)
+        assert not self.NON_DATA_URL.findall(unescape(result))
         assert "//evil.example" not in result
 
 
-class TestSecurityFlags:
-    def test_javascript_removed_by_default(self):
+class TestSanitization:
+    def test_javascript_removed(self):
         html = (
             "<html><head><script src='app.js'></script></head>"
             "<body onload='alert()'><h1>Hi</h1>"
@@ -377,24 +374,19 @@ class TestSecurityFlags:
         assert '<a rel="noopener noreferrer">x</a>' in result
         assert "<h1>Hi</h1>" in result
 
-    def test_javascript_preserved_when_disabled(self):
-        html = "<html><body><script>alert('hi')</script><h1>Hi</h1></body></html>"
-        result = to_standalone_html(Document(html=html), security=UNSAFE)
-
-        assert "<script>alert('hi')</script>" in result
-
-    def test_script_src_embedded_when_javascript_kept(self):
-        js = b"alert('hi')"
+    def test_captured_script_removed(self):
         document = Document(
-            html="<script src='app.js'></script>",
-            resources={"https://example.com/app.js": Resource(js, "text/javascript")},
+            html="<script src='app.js'></script><p>Rendered content</p>",
+            resources={
+                "https://example.com/app.js": Resource(
+                    b"alert('hi')", "text/javascript"
+                )
+            },
             base_url=BASE_URL,
         )
-        result = to_standalone_html(document, security=UNSAFE)
+        assert to_standalone_html(document) == page("<p>Rendered content</p>")
 
-        assert f'src="{data_uri("text/javascript", js)}"' in result
-
-    def test_forms_defused_by_default(self):
+    def test_forms_defused(self):
         html = "<html><body><h1>Hi</h1><form action='/x'><input name='q'></form></body></html>"
         result = to_standalone_html(Document(html=html))
 
@@ -403,13 +395,7 @@ class TestSecurityFlags:
         assert "action" not in result
         assert "<h1>Hi</h1>" in result
 
-    def test_forms_functional_when_disabled(self):
-        html = "<html><body><form action='/x'><input name='q'></form></body></html>"
-        result = to_standalone_html(Document(html=html), security=UNSAFE)
-
-        assert '<form action="/x"><input name="q"></form>' in result
-
-    def test_meta_removed_by_default(self):
+    def test_meta_removed(self):
         html = (
             "<html><head>"
             '<meta http-equiv="refresh" content="0;url=http://evil.com">'
@@ -417,10 +403,9 @@ class TestSecurityFlags:
         )
         result = to_standalone_html(Document(html=html))
 
-        assert "<meta" not in result
-        assert "Hi" in result
+        assert result == page("Hi")
 
-    def test_unsafe_conversion_preserves_content(self, sample_resources):
+    def test_sanitization_preserves_embedded_content(self, sample_resources):
         html = (
             "<html><head><link rel='stylesheet' href='style.css'></head>"
             "<body onload='x()'><h1>Hi</h1>"
@@ -429,13 +414,12 @@ class TestSecurityFlags:
             "</body></html>"
         )
         document = Document(html=html, resources=sample_resources, base_url=BASE_URL)
-        result = to_standalone_html(document, security=UNSAFE)
+        result = to_standalone_html(document)
 
-        assert "onload" in result
+        assert "onload" not in result
         assert "<form>" in result
         assert f'src="{PNG_DATA_URI}"' in result
         assert "font-family: Arial" in result
-        # Even unsafe, the result is standalone: unresolvable refs neutralized
         assert "missing.png" not in result
 
 
@@ -467,3 +451,81 @@ class TestStructurePreservation:
         )
 
         assert result.index("font-family: Arial") < result.index("color: blue")
+
+
+class TestResourceUrls:
+    @pytest.mark.parametrize(
+        "reference, key",
+        [
+            ("café 1.png", "https://example.com/caf%C3%A9%201.png"),
+            ("//CDN.example:443/a/../logo.png", "https://cdn.example/logo.png"),
+            ("flower bed.png", "https://example.com/flower bed.png"),
+            ("cid:logo@example.test", "cid:logo@example.test"),
+        ],
+    )
+    def test_captured_request_and_literal_keys(self, reference, key):
+        document = Document(
+            f'<img src="{reference}">',
+            {key: Resource(PNG_BYTES, "image/png")},
+            BASE_URL,
+        )
+        assert to_standalone_html(document) == page(f'<img src="{PNG_DATA_URI}">')
+
+    def test_relative_resource_keys_without_absolute_base(self):
+        document = Document(
+            '<link rel="stylesheet" href="assets/site.css">',
+            {
+                "assets/site.css": Resource(b"p{background:url(image.png)}"),
+                "assets/image.png": Resource(PNG_BYTES),
+            },
+        )
+        assert f"url({PNG_DATA_URI})" in to_standalone_html(document)
+
+    def test_invalid_url_does_not_discard_neighboring_content(self):
+        result = to_standalone_html(
+            Document('<img src="https://["><p>Text</p>', base_url=BASE_URL)
+        )
+        assert result == page('<img src=""><p>Text</p>')
+
+
+def test_document_attributes_and_head_styles_survive_sanitization():
+    html = """<!doctype html><html class="js" lang="nl" onload="bad()"><head id="top">
+    <meta charset="windows-1252"><style>html.js body.dark {color:white}</style></head>
+    <body data-color="blue" dir="rtl" class="dark" onclick="bad()" style="background:url(pic.png)"><p>hé</p></body></html>"""
+    result = to_standalone_html(Document(html, {"pic.png": Resource(b"x")}))
+    assert result.startswith(
+        '<!doctype html>\n<html class="js" lang="nl"><head id="top"><meta charset="utf-8">'
+    )
+    assert "<style>html.js body.dark {color:white}</style></head>" in result
+    assert (
+        '<body data-color="blue" dir="rtl" class="dark" style="background:url(data:image/png;base64,eA==);">'
+        in result
+    )
+    assert result.endswith("<p>hé</p></body></html>")
+    assert result.count("charset=") == 1
+    assert "bad()" not in result
+
+
+def test_document_attributes_escape_markup_and_neutralize_missing_css():
+    html = """<html data-state="&quot; onload=&quot;x" style="color:red;background:url(https://missing.example)">
+    <body aria-label="&lt;title&gt;" onload="bad()">hi"""
+    result = to_standalone_html(Document(html))
+    assert 'data-state="&quot; onload=&quot;x"' in result
+    assert 'aria-label="&lt;title&gt;"' in result
+    assert "color:red;" in result
+    assert "missing.example" not in result
+    assert "bad()" not in result
+
+
+@pytest.mark.parametrize("tag", ["pre", "textarea"])
+def test_initial_blank_lines_are_not_lost_to_reparsing(tag):
+    html = f"<{tag}>\n\n\nfirst line</{tag}>"
+    assert to_standalone_html(Document(html)) == page(html)
+
+
+def test_structural_elements_preserve_layout_and_css_selectors():
+    body = (
+        '<main id="content"><section class="lead"><h1>Title</h1></section>'
+        "<search><input></search><menu><li>Tools</li></menu></main>"
+    )
+    assert to_standalone_html(Document(body)) == page(body)

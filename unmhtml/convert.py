@@ -2,31 +2,17 @@
 
 from __future__ import annotations
 
+from selectolax.lexbor import LexborHTMLParser
+
 from .document import Document
 from .embed import embed
-from .security import Security, clean, sanitize_css
+from .resources import Resolver
+from .security import clean
 
-DEFAULT_SECURITY = Security()
 
-
-def to_standalone_html(
-    document: Document, *, security: Security = DEFAULT_SECURITY
-) -> str:
-    """Return *document* as a single self-contained HTML string.
-
-    Resources are embedded first, so the cleaner that follows can afford
-    to be strict: a single nh3 pass — nh3's defaults plus the tag and
-    attribute sets archived pages need — strips active content and the
-    head's request-making furniture (link, meta, base) and reduces the
-    document to a fragment. CSS sanitization runs last, when every
-    reference the document could resolve is already a data URI and only
-    genuinely external CSS is left to strip.
-    """
-    html = embed(document.html, document.resources, document.base_url)
-
-    html = clean(html, security)
-
-    if security.sanitize_css:
-        html = sanitize_css(html)
-
-    return html
+def to_standalone_html(document: Document) -> str:
+    """Embed captured resources and return a sanitized HTML document."""
+    tree = LexborHTMLParser(document.html, scripting=True)
+    resolver = Resolver(document.resources, document.base_url)
+    definitions = embed(tree, resolver)
+    return clean(tree, definitions)

@@ -1,109 +1,43 @@
-"""Sanitization policies for untrusted HTML."""
+"""Sanitize HTML after resource embedding."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from html import escape
 
 import nh3
+from selectolax.lexbor import LexborHTMLParser, LexborNode
+
+_DOCTYPE = re.compile(r"^\s*<!DOCTYPE\s+html(?:\s+[^<>]*)?>", re.IGNORECASE)
+_PREFIXES = {"data-", "aria-"}
 
 
-@dataclass(frozen=True)
-class Security:
-    """What classes of active or request-making content to neutralize.
-
-    Defaults neutralize all of them, making the result safe to display as
-    untrusted content.
-    """
-
-    remove_javascript: bool = True
-    disable_forms: bool = True
-    sanitize_css: bool = True
-
-
-_DOCTYPE = re.compile(r"^\s*<!DOCTYPE[^>]*>", re.IGNORECASE)
-
-
-def clean(html: str, security: Security) -> str:
-    """Apply *security* to *html* after resource embedding.
-
-    The doctype does not survive fragment cleaning, so a leading doctype
-    is re-emitted to keep the result out of quirks mode. The pass is
-    skipped entirely when both remove_javascript and disable_forms are
-    off.
-    """
-    if not (security.remove_javascript or security.disable_forms):
-        return html
-
-    cleaned = _build_cleaner(security).clean(html)
-
-    doctype = _DOCTYPE.match(html)
-    if doctype:
-        cleaned = doctype.group(0) + "\n" + cleaned
-    return cleaned
-
-
-# @import statements whose target is not an embedded data URI, in url()
-# or string form; embedded imports are self-contained and survive
-CSS_IMPORT = re.compile(
-    r'@import\s+(?:url\s*\(\s*(?!["\']?data:)[^)]*\)|["\'](?!data:)[^"\']*["\'])[^;]*;?',
-    re.IGNORECASE,
-)
-# Any url() whose target is not a data URI or fragment reference. Runs after
-# embedding, so resolvable references have already become data: URIs and
-# everything left is a live external request.
-CSS_URL_NON_DATA = re.compile(
-    r'url\s*\(\s*["\']?(?!data:|#)([^"\')\s]+)["\']?\s*\)', re.IGNORECASE
-)
-
-
-def sanitize_css(html: str) -> str:
-    """Remove CSS constructs that can make network requests.
-
-    Meant to run after resource embedding: @import targets and url()
-    references that were resolvable have already become data URIs, so this
-    strips what is left — external @import statements, and url() references
-    that are not data URIs or #fragment references.
-    """
-    for pattern in (CSS_IMPORT, CSS_URL_NON_DATA):
-        html = pattern.sub("", html)
-    return html
-
-
-def _build_cleaner(security: Security) -> nh3.Cleaner:
-    """Build the post-embed cleaner: nh3's defaults plus the tag and
-    attribute sets archived pages need.
-
-    What the defaults buy — head furniture cleaned away, anchors stamped
-    with rel="noopener noreferrer", href/src scheme-checked — is invisible
-    here precisely because it is not configured.
-    """
-    tags = nh3.ALLOWED_TAGS | _ARCHIVE_TAGS
-    attributes = _build_attributes(security)
-    clean_content_tags = {"noscript", "title"}
-    url_schemes = nh3.ALLOWED_URL_SCHEMES | {"data"}
-    generic_prefixes = {"data-", "aria-"}
-    if security.remove_javascript:
-        clean_content_tags.add("script")
-    else:
-        tags.add("script")
-        url_schemes.add("javascript")
-        generic_prefixes.add("on")
-        attributes["script"] = set(_SCRIPT_ATTRIBUTES)
-
-    return nh3.Cleaner(
-        tags=tags,
-        # nh3's hidden Rust default is {'script', 'style'}, which panics when
-        # style is also allowed in tags — always pass this explicitly.
-        clean_content_tags=clean_content_tags,
-        attributes=attributes,
-        attribute_filter=_filter_attribute,
-        url_schemes=url_schemes,
-        generic_attribute_prefixes=generic_prefixes,
+def clean(tree: LexborHTMLParser, definitions: str) -> str:
+    """nh3 cleans fragments. Keep head and body separate and rebuild their shell."""
+    doctype = _DOCTYPE.match(tree.raw_html.decode())
+    prefix = doctype.group(0) + "\n" if doctype else ""
+    head = _CLEANER.clean(tree.head.inner_html)
+    body = _CLEANER.clean((tree.body.inner_html if tree.body else "") + definitions)
+    return (
+        f"{prefix}<html{_attributes(tree.root)}>"
+        f'<head{_attributes(tree.head)}><meta charset="utf-8">{head}</head>'
+        f"<body{_attributes(tree.body)}>{body}</body></html>"
     )
 
 
-def _build_attributes(security: Security) -> dict[str, set[str]]:
+def _attributes(node: LexborNode | None) -> str:
+    """Only global attributes belong on the shell. Styles are already rewritten."""
+    if node is None:
+        return ""
+    return "".join(
+        f' {name}="{escape(value or "", quote=True)}"'
+        for name, value in node.attributes.items()
+        if name in _ATTRIBUTE_OVERRIDES["*"]
+        or (name.startswith(tuple(_PREFIXES)) and re.fullmatch(r"[\w.:-]+", name))
+    )
+
+
+def _build_attributes() -> dict[str, set[str]]:
     # Copy the flat sets so neither our extensions nor the caller can mutate
     # nh3's defaults.
     attributes = {tag: set(allowed) for tag, allowed in nh3.ALLOWED_ATTRIBUTES.items()}
@@ -115,28 +49,16 @@ def _build_attributes(security: Security) -> dict[str, set[str]]:
         attributes[tag] = set(_LIST_ATTRIBUTES)
     for tag in ("audio", "video", "source", "track"):
         attributes[tag] = set(_MEDIA_ATTRIBUTES)
-    for tag in _SVG_TAGS:
-        attributes[tag] = set(_SVG_ATTRIBUTES)
+    for tag in SVG_TAGS:
+        attributes[tag] = set(SVG_ATTRIBUTES)
 
-    if security.disable_forms:
-        attributes["form"] = {"name"}
-    else:
-        # The submission allowlist replaces (rather than extends) {"name"}.
-        attributes["form"] = set(_FORM_ACTION_ATTRIBUTES)
-        attributes["button"].update(_FORM_REFERENCE_ATTRIBUTES)
-        attributes["input"].update(_FORM_REFERENCE_ATTRIBUTES)
     return attributes
 
 
 # Characters browsers strip from URLs: tab/newline/carriage-return anywhere.
 _URL_CONTROLS = re.compile(r"[\t\n\r]")
-# URL-bearing attributes the data: URI policy must see. nh3 scheme-checks
-# the URL attributes it knows (href, src, xlink:href, action), but never
-# inspects srcset — and a scheme check cannot express "data: URIs only for
-# passive media", which is the filter's actual job.
-_URL_ATTRIBUTES = frozenset(
-    {"href", "xlink:href", "src", "data", "poster", "action", "srcset"}
-)
+# Single-URL attributes. The embedding pass checks srcset candidates individually.
+_URL_ATTRIBUTES = frozenset({"href", "xlink:href", "src", "data", "poster", "action"})
 # data: URIs that may reference a document rather than passive media
 _SVG_HOST_TAGS = frozenset({"iframe", "embed", "object"})
 
@@ -145,16 +67,14 @@ def _filter_attribute(tag: str, attr: str, value: str) -> str | None:
     # nh3's scheme filter has no data: URI media-type policy.
     if attr in _URL_ATTRIBUTES:
         url = _URL_CONTROLS.sub("", value).strip()
-        if url[:5].lower() == "data:" and not _data_uri_allowed(tag, url):
+        if url[:5].lower() == "data:" and not data_uri_allowed(tag, url):
             return None
     return value
 
 
-def _data_uri_allowed(tag: str, url: str) -> bool:
+def data_uri_allowed(tag: str, url: str) -> bool:
     header = url.partition(":")[2].partition(",")[0]
     media_type = header.partition(";")[0].strip().lower()
-    if tag == "script":
-        return media_type in {"text/javascript", "application/javascript"}
     if not media_type or media_type in {
         "text/plain",
         "text/css",
@@ -174,6 +94,7 @@ def _names(words: str) -> frozenset[str]:
 # Tags nh3 does not allow by default that archived pages need.
 _CONTENT_TAGS = _names(
     """
+    main section search menu
     style template dialog
     picture source audio video track canvas
     iframe embed object param
@@ -183,7 +104,7 @@ _CONTENT_TAGS = _names(
 )
 
 # Keep the SVG names as parsed by html5ever: nh3 matches case exactly.
-_SVG_TAGS = _names(
+SVG_TAGS = _names(
     """
     svg g defs symbol use switch foreignObject
     path rect circle ellipse line polyline polygon image
@@ -209,7 +130,7 @@ _MATHML_TAGS = _names(
     """
 )
 
-_ARCHIVE_TAGS = _CONTENT_TAGS | _SVG_TAGS | _MATHML_TAGS
+_ARCHIVE_TAGS = _CONTENT_TAGS | SVG_TAGS | _MATHML_TAGS
 
 # Additions extend nh3's defaults; overrides supply the entire per-tag set.
 _ATTRIBUTE_ADDITIONS = {
@@ -218,8 +139,9 @@ _ATTRIBUTE_ADDITIONS = {
 }
 _ATTRIBUTE_OVERRIDES = {
     "*": _names("style class id title lang dir hidden role tabindex"),
-    "style": _names("type"),
+    "style": _names("type media"),
     # Form controls
+    "form": _names("name"),
     "input": _names(
         """
         type name value checked disabled placeholder readonly required
@@ -249,11 +171,11 @@ _MEDIA_ATTRIBUTES = _names(
     """
 )
 # SVG attributes also need the exact casing emitted by html5ever.
-_SVG_ATTRIBUTES = _names(
+SVG_ATTRIBUTES = _names(
     """
     viewBox preserveAspectRatio
     d r cx cy rx ry x y x1 x2 y1 y2 width height points transform
-    markerWidth markerHeight refX refY
+    markerWidth markerHeight markerUnits refX refY orient marker-start marker-mid marker-end
     textLength lengthAdjust dx dy rotate text-anchor font-family font-size font-weight
 
     fill fill-opacity fill-rule stroke stroke-width stroke-opacity
@@ -268,11 +190,12 @@ _SVG_ATTRIBUTES = _names(
     """
 )
 
-# Attributes conditional on the security flags.
-_SCRIPT_ATTRIBUTES = _names("src type async defer crossorigin integrity charset")
-_FORM_ACTION_ATTRIBUTES = _names(
-    "action method enctype target accept-charset novalidate"
-)
-_FORM_REFERENCE_ATTRIBUTES = _names(
-    "formaction formmethod formtarget form formenctype formnovalidate"
+_CLEANER = nh3.Cleaner(
+    tags=nh3.ALLOWED_TAGS | _ARCHIVE_TAGS,
+    # The Rust default includes "style", which conflicts with allowing it above.
+    clean_content_tags={"noscript", "title", "script"},
+    attributes=_build_attributes(),
+    attribute_filter=_filter_attribute,
+    url_schemes=nh3.ALLOWED_URL_SCHEMES | {"data"},
+    generic_attribute_prefixes=_PREFIXES,
 )

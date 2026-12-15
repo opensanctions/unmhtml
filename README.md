@@ -2,9 +2,17 @@
 
 [![PyPI version](https://badge.fury.io/py/unmhtml.svg)](https://pypi.org/project/unmhtml/)
 
-Convert MHTML files — or any HTML document with its resources — to a single
-standalone HTML string: CSS inlined, images and fonts embedded as data URIs,
-active content sanitized for safe display.
+Convert captured web pages into self-contained HTML documents that preserve
+their original appearance.
+
+unmhtml takes an MHTML archive or rendered HTML with its captured resources
+and produces a single HTML string you can store, share, and view in a browser.
+It inlines stylesheets and embeds resources such as images and fonts as data
+URIs. The text stays searchable and selectable.
+
+unmhtml works from an existing capture. It doesn't run a browser, execute
+JavaScript, or fetch missing resources. For pages built with JavaScript,
+capture the rendered HTML after the content you want to preserve has loaded.
 
 ## Installation
 
@@ -12,21 +20,26 @@ active content sanitized for safe display.
 pip install unmhtml
 ```
 
+Requires Python 3.10 or later.
+
 ## Usage
 
-Convert an MHTML archive:
+### From an MHTML archive
 
 ```python
 from pathlib import Path
 
 from unmhtml import load_mhtml, to_standalone_html
 
-document = load_mhtml(Path("saved_page.mhtml").read_bytes())
+document = load_mhtml(Path("page.mhtml").read_bytes())
 html = to_standalone_html(document)
+Path("page.html").write_text(html, encoding="utf-8")
 ```
 
-Or bring your own HTML and resources — a rendered page plus the bodies
-captured in a HAR archive, for example:
+### From rendered HTML and resources
+
+If you capture the rendered HTML and response bodies separately, for example
+using browser automation and a HAR archive, construct a `Document` directly:
 
 ```python
 from unmhtml import Document, Resource, to_standalone_html
@@ -42,54 +55,49 @@ document = Document(
 html = to_standalone_html(document)
 ```
 
-References resolve against `base_url` and match resource keys exactly; CSS
-references inside a stylesheet resolve against the stylesheet's own URL.
-Anything unresolvable is neutralized, so the result never makes network
-requests.
+Use the page's final URL as `base_url` and the captured request URLs as
+resource keys. unmhtml uses browser URL rules so a CSS reference to
+`flower bed.png` can match a request for `flower%20bed.png`. References in
+linked and imported stylesheets resolve relative to the stylesheet's URL.
+For responsive images, unmhtml embeds each available `srcset` candidate
+and omits missing ones.
+
+## Output
+
+The result is a complete HTML document with a UTF-8 declaration. It keeps
+an original leading HTML doctype and preserves attributes such as `class`,
+`lang`, `dir`, and inline styles on `html`, `head`, and `body`. Relative links
+are made absolute using `base_url` when available.
+
+SVG images are embedded as data URIs. SVG `<use>` references work differently:
+they select elements in another document. unmhtml imports the referenced
+graphics and their local dependencies once, giving them unique IDs. It omits
+stylesheets from imported SVGs so their rules cannot affect the rest of the
+page. Icons that rely on those styles may look different.
+
+Resources missing from the capture, including images that never finished
+lazy loading, cannot be recovered during conversion.
 
 ## Security
 
-Conversion is secure by default: scripts, event handlers and dangerous URLs
-are removed, forms are defused, head furniture that could fetch or redirect
-(`link`, `meta`, `base`) is dropped, and CSS that could still fetch is
-stripped. Each neutralization has its own flag on `Security`
-(`remove_javascript`, `disable_forms`, `sanitize_css`), all defaulting to on:
+Every conversion removes scripts, event handlers, and form submission
+attributes. It also filters URLs and CSS that could load external resources.
 
-```python
-from unmhtml import Security, to_standalone_html
-
-html = to_standalone_html(
-    document,
-    security=Security(remove_javascript=False),  # flags are independent
-)
-```
-
-The contract is reduction, not isolation: display untrusted
-output in a sandboxed context of your own, such as a sandboxed iframe
-without `allow-scripts`, combined with a Content-Security-Policy.
+Sanitization alone doesn't isolate untrusted HTML or guarantee that a browser
+will make no network requests. Display untrusted captures in a sandboxed
+iframe without `allow-scripts` and use a Content Security Policy to restrict
+network access.
 
 ## API
 
-- `load_mhtml(data) -> Document` — parse MHTML content; raises `ValueError`
-  when no HTML part exists
-- `Document(html, resources, base_url)` — a parsed document; resources map
-  absolute URLs to `Resource` values
-- `Resource(data, mime_type)` — one resource; the MIME type is guessed from
-  the reference URL when omitted
-- `to_standalone_html(document, *, security=Security()) -> str` — the
-  document as one self-contained HTML string
-
-The output is an HTML fragment: `html`/`head`/`body` wrappers and head
-furniture are removed and the original
-doctype is re-emitted. HTML comments are removed, relative anchor targets
-are made absolute against `base_url`.
-
-## Requirements
-
-Python 3.8+. The single dependency is [nh3](https://pypi.org/project/nh3/)
-(Python bindings to the Rust [ammonia](https://github.com/rust-ammonia/ammonia)
-sanitizer) — zero transitive runtime dependencies, wheels for all major
-platforms.
+- `load_mhtml(data) -> Document` — parse MHTML bytes or text. Raises
+  `ValueError` if the archive has no `text/html` part.
+- `Document(html, resources, base_url)` — captured HTML with an optional
+  mapping from absolute URLs to `Resource` values and an optional base URL.
+- `Resource(data, mime_type=None)` — resource bytes and an optional MIME type.
+  If omitted, the type is inferred from the reference URL.
+- `to_standalone_html(document) -> str` — embed the captured resources and
+  return the sanitized HTML.
 
 ## License
 
