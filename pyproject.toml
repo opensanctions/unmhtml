@@ -1,6 +1,6 @@
 [project]
 name = "unmhtml"
-version = "0.4.0"
+version = "0.5.0"
 description = "Convert captured web pages into self-contained HTML documents that preserve their original appearance."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,8 +16,6 @@ authors = [
     {name = "Johan Schuijt"}
 ]
 license = {text = "MIT"}
-homepage = "https://github.com/resolve-works/unmhtml"
-repository = "https://github.com/resolve-works/unmhtml"
 keywords = ["mhtml", "html", "converter", "mime", "web", "archive"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -31,6 +29,10 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Text Processing :: Markup :: HTML",
 ]
+
+[project.urls]
+Repository = "https://github.com/opensanctions/unmhtml"
+Issues = "https://github.com/opensanctions/unmhtml/issues"
 
 [project.optional-dependencies]
 test = ["pytest>=6.0", "pytest-cov"]
