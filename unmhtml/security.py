@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from copy import deepcopy
 from dataclasses import dataclass
 
 import nh3
@@ -39,277 +38,116 @@ _URL_ATTRIBUTES = frozenset(
 # data: URIs that may reference a document rather than passive media
 _SVG_HOST_TAGS = frozenset({"iframe", "embed", "object"})
 
-# Tags nh3 does not allow by default that archived pages need
-_CONTENT_TAGS = frozenset(
-    {
-        "style",
-        "picture",
-        "source",
-        "audio",
-        "video",
-        "track",
-        "canvas",
-        "iframe",
-        "embed",
-        "object",
-        "param",
-        "template",
-        "dialog",
-        "output",
-        "meter",
-        "progress",
-        "datalist",
-        "form",
-        "input",
-        "button",
-        "select",
-        "option",
-        "optgroup",
-        "textarea",
-        "label",
-        "fieldset",
-        "legend",
-    }
+
+def _names(words: str) -> frozenset[str]:
+    """Define an immutable allowlist from whitespace-separated names."""
+    return frozenset(words.split())
+
+
+# Tags nh3 does not allow by default that archived pages need.
+_CONTENT_TAGS = _names(
+    """
+    style template dialog
+    picture source audio video track canvas
+    iframe embed object param
+    form input button select option optgroup textarea label fieldset legend
+    output meter progress datalist
+    """
 )
 
-_SVG_TAGS = frozenset(
-    {
-        "svg",
-        "g",
-        "defs",
-        "symbol",
-        "use",
-        "path",
-        "rect",
-        "circle",
-        "ellipse",
-        "line",
-        "polyline",
-        "polygon",
-        "text",
-        "tspan",
-        "textPath",
-        "marker",
-        "pattern",
-        "clipPath",
-        "mask",
-        "linearGradient",
-        "radialGradient",
-        "stop",
-        "image",
-        "switch",
-        "foreignObject",
-        "animate",
-        "animateMotion",
-        "animateTransform",
-        "set",
-        "filter",
-        "feBlend",
-        "feColorMatrix",
-        "feComponentTransfer",
-        "feComposite",
-        "feConvolveMatrix",
-        "feDiffuseLighting",
-        "feDisplacementMap",
-        "feDistantLight",
-        "feDropShadow",
-        "feFlood",
-        "feFuncA",
-        "feFuncB",
-        "feFuncG",
-        "feFuncR",
-        "feGaussianBlur",
-        "feImage",
-        "feMerge",
-        "feMergeNode",
-        "feMorphology",
-        "feOffset",
-        "fePointLight",
-        "feSpecularLighting",
-        "feSpotLight",
-        "feTile",
-        "feTurbulence",
-    }
+# Keep the SVG names as parsed by html5ever: nh3 matches case exactly.
+_SVG_TAGS = _names(
+    """
+    svg g defs symbol use switch foreignObject
+    path rect circle ellipse line polyline polygon image
+    text tspan textPath
+    marker pattern clipPath mask linearGradient radialGradient stop
+    animate animateMotion animateTransform set
+
+    filter feBlend feColorMatrix feComponentTransfer feComposite
+    feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight
+    feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur
+    feImage feMerge feMergeNode feMorphology feOffset fePointLight
+    feSpecularLighting feSpotLight feTile feTurbulence
+    """
 )
 
-_MATHML_TAGS = frozenset(
-    {
-        "math",
-        "mi",
-        "mn",
-        "mo",
-        "ms",
-        "mtext",
-        "mrow",
-        "mfrac",
-        "msqrt",
-        "mroot",
-        "mstyle",
-        "merror",
-        "mpadded",
-        "mphantom",
-        "mfenced",
-        "menclose",
-        "msub",
-        "msup",
-        "msubsup",
-        "munder",
-        "mover",
-        "munderover",
-        "mmultiscripts",
-        "mtable",
-        "mtr",
-        "mtd",
-        "mspace",
-        "maction",
-        "semantics",
-        "annotation",
-        "annotation-xml",
-    }
+_MATHML_TAGS = _names(
+    """
+    math mi mn mo ms mtext
+    mrow mfrac msqrt mroot mstyle merror mpadded mphantom mfenced menclose
+    msub msup msubsup munder mover munderover mmultiscripts
+    mtable mtr mtd mspace maction
+    semantics annotation annotation-xml
+    """
 )
 
-# SVG configuration matching is case-sensitive and html5ever emits camelCase
-# names for foreign attributes, so spell them exactly as parsed.
-_SVG_ATTRIBUTES = frozenset(
-    {
-        "viewBox",
-        "preserveAspectRatio",
-        "gradientTransform",
-        "gradientUnits",
-        "patternUnits",
-        "patternContentUnits",
-        "patternTransform",
-        "clipPathUnits",
-        "maskUnits",
-        "maskContentUnits",
-        "filterUnits",
-        "primitiveUnits",
-        "markerWidth",
-        "markerHeight",
-        "refX",
-        "refY",
-        "textLength",
-        "lengthAdjust",
-        "spreadMethod",
-        "d",
-        "r",
-        "cx",
-        "cy",
-        "rx",
-        "ry",
-        "x",
-        "y",
-        "x1",
-        "x2",
-        "y1",
-        "y2",
-        "width",
-        "height",
-        "points",
-        "transform",
-        "fill",
-        "fill-opacity",
-        "fill-rule",
-        "stroke",
-        "stroke-width",
-        "stroke-opacity",
-        "stroke-linecap",
-        "stroke-linejoin",
-        "stroke-dasharray",
-        "stroke-dashoffset",
-        "stroke-miterlimit",
-        "opacity",
-        "clip-path",
-        "clip-rule",
-        "mask",
-        "filter",
-        "color",
-        "stop-color",
-        "stop-opacity",
-        "offset",
-        "fx",
-        "fy",
-        "version",
-        "xmlns",
-        "xmlns:xlink",
-        "dx",
-        "dy",
-        "rotate",
-        "text-anchor",
-        "font-family",
-        "font-size",
-        "font-weight",
-        "href",
-        "xlink:href",
-        "target",
-        "style",
-        "class",
-        "id",
-    }
+_ARCHIVE_TAGS = _CONTENT_TAGS | _SVG_TAGS | _MATHML_TAGS
+
+# Additions extend nh3's defaults; overrides supply the entire per-tag set.
+_ATTRIBUTE_ADDITIONS = {
+    "img": _names("srcset sizes loading decoding"),
+    "a": _names("target name"),
+}
+_ATTRIBUTE_OVERRIDES = {
+    "*": _names("style class id title lang dir hidden role tabindex"),
+    "style": _names("type"),
+    # Form controls
+    "input": _names(
+        """
+        type name value checked disabled placeholder readonly required
+        size maxlength min max step list accept
+        """
+    ),
+    "button": _names("type name value disabled"),
+    "textarea": _names(
+        "name rows cols placeholder disabled readonly required maxlength"
+    ),
+    # Embedded documents
+    "iframe": _names(
+        "src width height allow allowfullscreen loading referrerpolicy title"
+    ),
+    "object": _names("data width height type name"),
+    "embed": _names("src width height type"),
+    "param": _names("name value"),
+    "math": _names("display xmlns alttext"),
+}
+
+# Attributes shared by related tags.
+_LIST_ATTRIBUTES = _names("name disabled multiple size value selected label")
+_MEDIA_ATTRIBUTES = _names(
+    """
+    controls preload muted loop playsinline poster
+    src srcset sizes type media width height crossorigin
+    """
+)
+# SVG attributes also need the exact casing emitted by html5ever.
+_SVG_ATTRIBUTES = _names(
+    """
+    viewBox preserveAspectRatio
+    d r cx cy rx ry x y x1 x2 y1 y2 width height points transform
+    markerWidth markerHeight refX refY
+    textLength lengthAdjust dx dy rotate text-anchor font-family font-size font-weight
+
+    fill fill-opacity fill-rule stroke stroke-width stroke-opacity
+    stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit
+    opacity color
+    clip-path clip-rule clipPathUnits mask maskUnits maskContentUnits
+    filter filterUnits primitiveUnits
+    gradientTransform gradientUnits spreadMethod stop-color stop-opacity offset fx fy
+    patternUnits patternContentUnits patternTransform
+
+    version xmlns xmlns:xlink href xlink:href target style class id
+    """
 )
 
-_MEDIA_ATTRIBUTES = frozenset(
-    {
-        "controls",
-        "preload",
-        "muted",
-        "loop",
-        "playsinline",
-        "poster",
-        "src",
-        "srcset",
-        "sizes",
-        "type",
-        "media",
-        "width",
-        "height",
-        "crossorigin",
-    }
+# Attributes conditional on the security flags.
+_SCRIPT_ATTRIBUTES = _names("src type async defer crossorigin integrity charset")
+_FORM_ACTION_ATTRIBUTES = _names(
+    "action method enctype target accept-charset novalidate"
 )
-
-_LIST_ATTRIBUTES = frozenset(
-    {"name", "disabled", "multiple", "size", "value", "selected", "label"}
-)
-
-_INPUT_ATTRIBUTES = frozenset(
-    {
-        "type",
-        "name",
-        "value",
-        "checked",
-        "disabled",
-        "placeholder",
-        "readonly",
-        "required",
-        "size",
-        "maxlength",
-        "min",
-        "max",
-        "step",
-        "list",
-        "accept",
-    }
-)
-
-_FORM_ACTION_ATTRIBUTES = frozenset(
-    {
-        "action",
-        "method",
-        "enctype",
-        "target",
-        "accept-charset",
-        "novalidate",
-    }
-)
-_FORM_REFERENCE_ATTRIBUTES = frozenset(
-    {
-        "formaction",
-        "formmethod",
-        "formtarget",
-        "form",
-        "formenctype",
-        "formnovalidate",
-    }
+_FORM_REFERENCE_ATTRIBUTES = _names(
+    "formaction formmethod formtarget form formenctype formnovalidate"
 )
 
 
@@ -347,36 +185,18 @@ def _build_cleaner(security: Security) -> nh3.Cleaner:
     with rel="noopener noreferrer", href/src scheme-checked — is invisible
     here precisely because it is not configured.
     """
-    tags = nh3.ALLOWED_TAGS | _CONTENT_TAGS | _SVG_TAGS | _MATHML_TAGS
+    tags = nh3.ALLOWED_TAGS | _ARCHIVE_TAGS
+    attributes = _build_attributes(security)
     clean_content_tags = {"noscript", "title"}
+    url_schemes = nh3.ALLOWED_URL_SCHEMES | {"data"}
+    generic_prefixes = {"data-", "aria-"}
     if security.remove_javascript:
         clean_content_tags.add("script")
     else:
-        tags = tags | {"script"}
-
-    attributes = _build_attributes(security)
-    url_schemes = nh3.ALLOWED_URL_SCHEMES | {"data"}
-    generic_prefixes = {"data-", "aria-"}
-    if not security.remove_javascript:
+        tags.add("script")
         url_schemes.add("javascript")
         generic_prefixes.add("on")
-        attributes["script"] = {
-            "src",
-            "type",
-            "async",
-            "defer",
-            "crossorigin",
-            "integrity",
-            "charset",
-        }
-
-    def attribute_filter(tag: str, attr: str, value: str) -> str | None:
-        # nh3's scheme filter has no data: URI media-type policy.
-        if attr in _URL_ATTRIBUTES:
-            url = _URL_CONTROLS.sub("", value).strip()
-            if url[:5].lower() == "data:" and not _data_uri_allowed(tag, url):
-                return None
-        return value
+        attributes["script"] = set(_SCRIPT_ATTRIBUTES)
 
     return nh3.Cleaner(
         tags=tags,
@@ -384,69 +204,45 @@ def _build_cleaner(security: Security) -> nh3.Cleaner:
         # style is also allowed in tags — always pass this explicitly.
         clean_content_tags=clean_content_tags,
         attributes=attributes,
-        attribute_filter=attribute_filter,
+        attribute_filter=_filter_attribute,
         url_schemes=url_schemes,
         generic_attribute_prefixes=generic_prefixes,
     )
 
 
 def _build_attributes(security: Security) -> dict[str, set[str]]:
-    attributes = deepcopy(nh3.ALLOWED_ATTRIBUTES)
-    attributes["*"] = {
-        "style",
-        "class",
-        "id",
-        "title",
-        "lang",
-        "dir",
-        "hidden",
-        "role",
-        "tabindex",
-    }
-    attributes["img"] |= {"srcset", "sizes", "loading", "decoding"}
-    attributes["a"] |= {"target", "name"}
-    attributes["style"] = {"type"}
-    attributes["input"] = set(_INPUT_ATTRIBUTES)
-    attributes["button"] = {"type", "name", "value", "disabled"}
+    # Copy the flat sets so neither our extensions nor the caller can mutate
+    # nh3's defaults.
+    attributes = {tag: set(allowed) for tag, allowed in nh3.ALLOWED_ATTRIBUTES.items()}
+    for tag, extra in _ATTRIBUTE_ADDITIONS.items():
+        attributes[tag].update(extra)
+    for tag, allowed in _ATTRIBUTE_OVERRIDES.items():
+        attributes[tag] = set(allowed)
     attributes["select"] = attributes["option"] = attributes["optgroup"] = set(
         _LIST_ATTRIBUTES
     )
-    attributes["textarea"] = {
-        "name",
-        "rows",
-        "cols",
-        "placeholder",
-        "disabled",
-        "readonly",
-        "required",
-        "maxlength",
-    }
     for tag in ("audio", "video", "source", "track"):
         attributes[tag] = set(_MEDIA_ATTRIBUTES)
-    attributes["iframe"] = {
-        "src",
-        "width",
-        "height",
-        "allow",
-        "allowfullscreen",
-        "loading",
-        "referrerpolicy",
-        "title",
-    }
-    attributes["object"] = {"data", "width", "height", "type", "name"}
-    attributes["embed"] = {"src", "width", "height", "type"}
-    attributes["param"] = {"name", "value"}
     for tag in _SVG_TAGS:
         attributes[tag] = set(_SVG_ATTRIBUTES)
-    attributes["math"] = {"display", "xmlns", "alttext"}
 
     if security.disable_forms:
         attributes["form"] = {"name"}
     else:
+        # The submission allowlist replaces (rather than extends) {"name"}.
         attributes["form"] = set(_FORM_ACTION_ATTRIBUTES)
-        attributes["button"] |= _FORM_REFERENCE_ATTRIBUTES
-        attributes["input"] |= _FORM_REFERENCE_ATTRIBUTES
+        attributes["button"].update(_FORM_REFERENCE_ATTRIBUTES)
+        attributes["input"].update(_FORM_REFERENCE_ATTRIBUTES)
     return attributes
+
+
+def _filter_attribute(tag: str, attr: str, value: str) -> str | None:
+    # nh3's scheme filter has no data: URI media-type policy.
+    if attr in _URL_ATTRIBUTES:
+        url = _URL_CONTROLS.sub("", value).strip()
+        if url[:5].lower() == "data:" and not _data_uri_allowed(tag, url):
+            return None
+    return value
 
 
 def _data_uri_allowed(tag: str, url: str) -> bool:
