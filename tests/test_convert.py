@@ -88,6 +88,28 @@ class TestDocumentEmbedding:
 
         assert f'src="{data_uri("image/webp", PNG_BYTES)}"' in result
 
+    def test_empty_stylesheet_is_inlined_not_dropped(self):
+        document = Document(
+            html='<link rel="stylesheet" href="empty.css">',
+            resources={"https://example.com/empty.css": Resource(b"", "text/css")},
+            base_url=BASE_URL,
+        )
+        assert to_standalone_html(document) == '<style type="text/css">\n\n</style>'
+
+    def test_css_rewritten_as_stylesheet_but_not_as_opaque_resource(self):
+        css = b"p{background:url(bg.png)}"
+        document = Document(
+            html='<object data="a.css"></object><link rel="stylesheet" href="a.css">',
+            resources={
+                "https://example.com/a.css": Resource(css, "text/css"),
+                "https://example.com/bg.png": Resource(PNG_BYTES, "image/png"),
+            },
+            base_url=BASE_URL,
+        )
+        result = to_standalone_html(document)
+        assert f'data="{data_uri("text/css", css)}"' in result
+        assert f"url({PNG_DATA_URI})" in result
+
     def test_stylesheet_references_resolve_against_stylesheet_url(self):
         css = 'body { background: url("bg.png"); font: url("body.woff"); }'
         document = Document(

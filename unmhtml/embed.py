@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import mimetypes
 import re
+from dataclasses import dataclass
 from html import escape
 from html.parser import HTMLParser
 from typing import Mapping
@@ -13,234 +14,185 @@ from urllib.parse import urljoin
 from .document import Resource
 
 _CSS_URL = re.compile(r'url\s*\(\s*["\']?([^"\')\s]+)["\']?\s*\)', re.IGNORECASE)
-# One srcset candidate: a URL (data: URIs may contain commas) plus an
-# optional descriptor like "2x" or "640w".
+# One candidate: a URL (data: URIs may contain commas) and optional descriptor.
 _SRCSET_ITEM = re.compile(r"\s*(data:[^\s]+|\S+)(?:\s+[\d.]+[wx])?\s*(?:,|$)")
+_RESOURCE_ATTRIBUTES = {"src", "poster", "data", "background", "xlink:href", "href"}
 
 
 def embed(html: str, resources: Mapping[str, Resource], base_url: str | None) -> str:
-    """Return *html* with every reference resolvable in *resources* embedded.
+    """Embed resolvable references and neutralize missing subresources.
 
-    References are resolved against *base_url* and matched exactly. What
-    cannot be resolved is neutralized (empty src, dropped srcset candidates,
-    empty CSS url()) so the result never makes network requests. Imported
-    stylesheets are embedded as data URIs after their own references have
-    been resolved — or neutralized — the same way. Anchor
-    hrefs navigate rather than load: they are kept, made absolute — the
-    cleaner that runs afterwards strips <base>, so nothing else would
-    resolve them. Link tags other than stylesheets are left for the cleaner
-    to drop along with the rest of the head.
+    Anchors navigate rather than load, so make their targets absolute before
+    the cleaner removes <base>. Stylesheets supply their own base URL.
     """
-    parser = _EmbeddingParser(resources, base_url)
+    parser = _EmbeddingParser(_Resolver(resources, base_url))
     parser.feed(html)
-    return parser.get_result()
+    return "".join(parser.output)
 
 
-class _EmbeddingParser(HTMLParser):
-    """Single-pass HTML rewriter that embeds resources as data URIs.
+@dataclass(frozen=True)
+class _Resolver:
+    resources: Mapping[str, Resource]
+    base_url: str | None
 
-    References inside an inlined stylesheet resolve against the stylesheet's
-    own URL, as CSS requires; all other references resolve against the
-    document's base URL.
-    """
+    def _lookup(
+        self, ref: str, base: str | None = None, imports: frozenset[str] = frozenset()
+    ) -> tuple[str, Resource | None]:
+        """Keep the resolved URL as the base for any nested stylesheet."""
+        url = urljoin(base or self.base_url, ref)
+        return url, None if url in imports else self.resources.get(url)
 
-    def __init__(self, resources: Mapping[str, Resource], base_url: str | None):
-        super().__init__(convert_charrefs=False)
-        self._resources = resources
-        self._base_url = base_url
-        self._output: list[str] = []
-        self._style_parts: list[str] | None = None
-
-    def _resolve(self, ref: str, base: str | None = None) -> str:
-        return urljoin(base or self._base_url, ref)
-
-    def _lookup(self, ref: str, base: str | None = None) -> Resource | None:
-        return self._resources.get(self._resolve(ref, base))
-
-    def _data_uri(self, data: bytes, mime_type: str) -> str:
-        payload = base64.b64encode(data).decode("ascii")
-        return f"data:{mime_type};base64,{payload}"
-
-    def _embed_src(self, ref: str) -> str:
-        """Data URI for a subresource reference, empty when unresolvable."""
+    def src(self, ref: str) -> str:
+        """Embed an HTML subresource as-is, or return an empty URL."""
         if ref.startswith("data:"):
             return ref
-        resource = self._lookup(ref)
+        _, resource = self._lookup(ref)
         if resource is None:
             return ""
-        return self._data_uri(
-            resource.data, resource.mime_type or _guess_mime_type(ref)
-        )
+        return _data_uri(resource.data, resource.mime_type or _guess_mime_type(ref))
 
-    def _embed_srcset(self, value: str) -> str:
-        """Srcset with resolvable candidates embedded, others dropped."""
-        items = []
-        for match in _SRCSET_ITEM.finditer(value):
-            ref = match.group(1)
-            if ref.startswith("data:"):
-                items.append(match.group(0).strip(" ,"))
-                continue
-            resource = self._lookup(ref)
-            if resource is not None:
-                data_uri = self._data_uri(
-                    resource.data, resource.mime_type or _guess_mime_type(ref)
-                )
-                items.append(match.group(0).strip(" ,").replace(ref, data_uri))
-        return ", ".join(items)
+    def stylesheet(self, href: str | None) -> str | None:
+        """Resolve a linked stylesheet, distinguishing missing from empty CSS."""
+        if not href or href.startswith("data:"):
+            return None
+        url, resource = self._lookup(href)
+        if resource is None:
+            return None
+        return self.css(resource.data.decode("utf-8", errors="replace"), url)
 
-    def _navigation_href(self, ref: str) -> str:
-        """Anchor target, kept but made absolute: anchors navigate."""
-        if ref.startswith("#"):
-            return ref
-        return self._resolve(ref)
-
-    def _replace_css_urls(
-        self, css_text: str, base: str | None = None, seen: frozenset[str] = frozenset()
+    def css(
+        self, text: str, base: str | None = None, imports: frozenset[str] = frozenset()
     ) -> str:
-        """Rewrite every resolvable url() to a data URI, others to url("").
-
-        Stylesheet references (@import targets) carry CSS themselves: their
-        text is rewritten first, resolving against the stylesheet's own URL,
-        with *seen* breaking import cycles.
-        """
+        """Rewrite url() references, breaking cycles along each import path."""
 
         def replace(match: re.Match) -> str:
             ref = match.group(1)
             if ref.startswith(("data:", "#")):
                 return match.group(0)
-            url = self._resolve(ref, base)
-            if url in seen:
-                return 'url("")'
-            resource = self._resources.get(url)
+            url, resource = self._lookup(ref, base, imports)
             if resource is None:
                 return 'url("")'
+
             mime_type = resource.mime_type or _guess_mime_type(ref)
+            data = resource.data
             if mime_type == "text/css":
-                css_text = resource.data.decode("utf-8", errors="replace")
-                css_text = self._replace_css_urls(css_text, base=url, seen=seen | {url})
-                return f"url({self._data_uri(css_text.encode(), mime_type)})"
-            return f"url({self._data_uri(resource.data, mime_type)})"
+                sheet = data.decode("utf-8", errors="replace")
+                data = self.css(sheet, url, imports | {url}).encode()
+            return f"url({_data_uri(data, mime_type)})"
 
-        return _CSS_URL.sub(replace, css_text)
+        return _CSS_URL.sub(replace, text)
 
-    def _process_tag(self, tag: str, attrs: list, self_closing: bool = False):
-        tag_lower = tag.lower()
-        attr_dict = {k.lower(): v for k, v in attrs}
 
-        if tag_lower == "link":
-            rel = (attr_dict.get("rel") or "").lower()
-            if "stylesheet" in rel:
-                href = attr_dict.get("href") or ""
-                if href and not href.startswith("data:"):
-                    sheet_url = self._resolve(href)
-                    resource = self._resources.get(sheet_url)
-                    if resource is not None:
-                        css_text = resource.data.decode("utf-8", errors="replace")
-                        css_text = self._replace_css_urls(css_text, base=sheet_url)
-                        self._output.append(
-                            f'<style type="text/css">\n{css_text}\n</style>'
-                        )
-                        return
-                # Unresolvable stylesheet: drop the tag
+def _data_uri(data: bytes, mime_type: str) -> str:
+    payload = base64.b64encode(data).decode("ascii")
+    return f"data:{mime_type};base64,{payload}"
+
+
+class _EmbeddingParser(HTMLParser):
+    """Rewrite HTML attributes, stylesheet links and style blocks in one pass."""
+
+    def __init__(self, resolver: _Resolver):
+        super().__init__(convert_charrefs=False)
+        self._resolver = resolver
+        self.output: list[str] = []
+        self._style_parts: list[str] | None = None
+
+    def _srcset(self, value: str) -> str:
+        """Embed each candidate independently, dropping unresolved ones."""
+        items = []
+        for match in _SRCSET_ITEM.finditer(value):
+            ref = match.group(1)
+            uri = self._resolver.src(ref)
+            if uri:
+                items.append(match.group(0).strip(" ,").replace(ref, uri))
+        return ", ".join(items)
+
+    def _rewrite_attribute(self, tag: str, name: str, value: str) -> str:
+        if name == "href" and tag in ("a", "area"):
+            if value.startswith("#"):
+                return value
+            return urljoin(self._resolver.base_url, value)
+        if name in _RESOURCE_ATTRIBUTES:
+            return self._resolver.src(value)
+        if name == "srcset":
+            return self._srcset(value)
+        if name == "style":
+            return self._resolver.css(value)
+        return value
+
+    def handle_starttag(self, tag, attrs, self_closing=False):
+        # HTMLParser lowercases names and decodes attribute values. Keep the
+        # original attribute order and duplicates when re-emitting a tag.
+        if tag == "link":
+            link = dict(attrs)
+            if "stylesheet" in (link.get("rel") or "").lower():
+                css = self._resolver.stylesheet(link.get("href"))
+                if css is not None:
+                    self.output.append(f'<style type="text/css">\n{css}\n</style>')
                 return
 
-        new_attrs = []
-        for name, value in attrs:
-            name_lower = name.lower()
-            if value is not None and name_lower in (
-                "src",
-                "poster",
-                "data",
-                "background",
-                "xlink:href",
-            ):
-                value = self._embed_src(value)
-            elif value is not None and name_lower == "srcset":
-                value = self._embed_srcset(value)
-            elif value is not None and name_lower == "href":
-                if tag_lower in ("a", "area"):
-                    value = self._navigation_href(value)
-                else:
-                    value = self._embed_src(value)
-            elif name_lower == "style" and value is not None:
-                # HTMLParser already decoded entities, so url() quotes are plain
-                value = self._replace_css_urls(value)
-            new_attrs.append((name, value))
-
-        if tag_lower == "style" and not self_closing:
+        if tag == "style" and not self_closing:
             self._style_parts = []
 
-        self._output.append(_build_tag(tag, new_attrs, self_closing))
-
-    def handle_starttag(self, tag, attrs):
-        self._process_tag(tag, attrs, self_closing=False)
+        parts = [f"<{tag}"]
+        for name, value in attrs:
+            if value is None:
+                parts.append(f" {name}")
+            else:
+                value = self._rewrite_attribute(tag, name, value)
+                parts.append(f' {name}="{escape(value)}"')
+        parts.append(" />" if self_closing else ">")
+        self.output.append("".join(parts))
 
     def handle_startendtag(self, tag, attrs):
-        self._process_tag(tag, attrs, self_closing=True)
+        self.handle_starttag(tag, attrs, self_closing=True)
 
     def handle_endtag(self, tag):
-        if tag.lower() == "style" and self._style_parts is not None:
-            css_text = "".join(self._style_parts)
-            self._output.append(self._replace_css_urls(css_text))
+        if tag == "style" and self._style_parts is not None:
+            self.output.append(self._resolver.css("".join(self._style_parts)))
             self._style_parts = None
-        self._output.append(f"</{tag}>")
+        self.output.append(f"</{tag}>")
 
     def handle_data(self, data):
         if self._style_parts is not None:
             self._style_parts.append(data)
         else:
-            self._output.append(data)
+            self.output.append(data)
 
     def handle_entityref(self, name):
-        self._output.append(f"&{name};")
+        self.output.append(f"&{name};")
 
     def handle_charref(self, name):
-        self._output.append(f"&#{name};")
+        self.output.append(f"&#{name};")
 
     def handle_comment(self, data):
-        self._output.append(f"<!--{data}-->")
+        self.output.append(f"<!--{data}-->")
 
     def handle_decl(self, decl):
-        self._output.append(f"<!{decl}>")
+        self.output.append(f"<!{decl}>")
 
     def handle_pi(self, data):
-        self._output.append(f"<?{data}>")
+        self.output.append(f"<?{data}>")
 
     def unknown_decl(self, data):
-        self._output.append(f"<![{data}]>")
-
-    def get_result(self) -> str:
-        return "".join(self._output)
+        self.output.append(f"<![{data}]>")
 
 
-def _build_tag(tag: str, attrs: list, self_closing: bool = False) -> str:
-    parts = [f"<{tag}"]
-    for name, value in attrs:
-        if value is None:
-            parts.append(f" {name}")
-        else:
-            parts.append(f' {name}="{escape(value, quote=True)}"')
-    if self_closing:
-        parts.append(" /")
-    parts.append(">")
-    return "".join(parts)
+_MIME_OVERRIDES = {
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".js": "text/javascript",
+}
 
 
 def _guess_mime_type(url: str) -> str:
-    """MIME detection with font/js special cases."""
-    if url.endswith(".woff"):
-        return "font/woff"
-    elif url.endswith(".woff2"):
-        return "font/woff2"
-    elif url.endswith(".ttf"):
-        return "font/ttf"
-    elif url.endswith(".otf"):
-        return "font/otf"
-    elif url.endswith(".js"):
-        return "text/javascript"
+    for suffix, mime_type in _MIME_OVERRIDES.items():
+        if url.endswith(suffix):
+            return mime_type
 
     mime_type, _ = mimetypes.guess_type(url.split("?")[0].split("#")[0])
     if mime_type and not mime_type.startswith("chemical/"):
         return mime_type
-
     return "application/octet-stream"
