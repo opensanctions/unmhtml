@@ -6,9 +6,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "ada-url>=4.1.2",
-    "defusedxml>=0.7.1",
-    "nh3>=0.3.7",
-    "selectolax>=1.0.2",
+    "justhtml>=3.21.0",
     "srcset>=1.0.0",
     "tinycss2>=1.5.1",
 ]

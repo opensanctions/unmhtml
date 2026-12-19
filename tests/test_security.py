@@ -1,4 +1,4 @@
-"""Tests for the security sanitization layer, through the public API."""
+"""Static document transformations through the public API."""
 
 from unmhtml import Document, to_standalone_html
 
@@ -24,7 +24,7 @@ class TestJavascriptRemoved:
         html = '<a href="javascript:void(0)">link</a><img src="javascript:alert()">'
         result = to_standalone_html(Document(html=html))
 
-        assert result == page('<a rel="noopener noreferrer">link</a><img src="">')
+        assert result == page('<a rel="noopener noreferrer">link</a><img>')
         assert "javascript:" not in result
 
     def test_noscript_content_removed(self):
@@ -68,7 +68,7 @@ class TestFormsDefused:
         assert "<form>" in result
         assert "<input" in result
         assert "<button" in result
-        assert "action" not in result
+        assert "action=" not in result
         assert "method" not in result
         assert "accept-charset" not in result
         assert "formaction" not in result
@@ -92,8 +92,7 @@ class TestFormsDefused:
 
 
 class TestHeadFurnitureRemoved:
-    """title, meta, link and base are not in the cleaner's tag set: nothing
-    from the head survives to fetch, redirect, or leak at display time."""
+    """Replace captured metadata rather than inheriting the page's policies."""
 
     def test_meta_refresh_removed(self):
         html = '<meta http-equiv="refresh" content="0;url=http://evil.com">'
@@ -193,3 +192,23 @@ class TestSanitizeCss:
         assert "evil.com" not in cleaned
         assert "color: red" in cleaned
         assert "data:image/png;base64,good" in cleaned
+
+
+def test_policy_replaces_page_policy_before_embedded_styles():
+    html = (
+        '<meta http-equiv="Content-Security-Policy" content="default-src *">'
+        "<style>p{color:green}</style><p>Text</p>"
+    )
+    assert to_standalone_html(Document(html)) == page(
+        "<p>Text</p>", head="<style>p{color:green}</style>"
+    )
+
+
+def test_nested_documents_are_inert_and_anchors_cannot_ping():
+    html = (
+        '<iframe width="200" src="page.html" srcdoc="nested">fallback</iframe>'
+        '<a href="#here" ping="https://example.org" attributionsrc="/log">Jump</a>'
+    )
+    assert to_standalone_html(Document(html)) == page(
+        '<iframe width="200"></iframe><a href="#here" rel="noopener noreferrer">Jump</a>'
+    )

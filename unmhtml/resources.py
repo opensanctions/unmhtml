@@ -27,6 +27,22 @@ class Resolver:
             # Archives can use relative keys with no absolute base URL.
             return _literal_url(self.base_url, ref)
 
+    def navigation(self, ref: str) -> str:
+        """Keep ordinary links, not executable or embedded documents."""
+        try:
+            url = URL(ref, self.base_url)
+        except ValueError:
+            return ""
+        return (
+            url.href if url.protocol in {"http:", "https:", "mailto:", "tel:"} else ""
+        )
+
+    def local_fragment(self, ref: str) -> str:
+        url, _, fragment = self.resolve(ref).partition("#")
+        if fragment and url == (self.base_url or "").partition("#")[0]:
+            return "#" + fragment
+        return ""
+
     def lookup(
         self, ref: str, *, data_type: str | None = None
     ) -> tuple[str, Resource | None]:
@@ -71,7 +87,7 @@ def _literal_url(base: str | None, ref: str) -> str:
 
 
 def _decode_data_uri(href: str, media_type: str) -> Resource | None:
-    """Stylesheets and SVG documents can themselves contain references."""
+    """Stylesheets can themselves contain references."""
     header, separator, payload = href[5:].partition(",")
     if not separator or header.partition(";")[0].lower() != media_type:
         return None

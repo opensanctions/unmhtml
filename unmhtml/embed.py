@@ -1,94 +1,106 @@
-"""Rewrite the captured HTML tree before sanitizing it."""
+"""Rewrite resources in the captured document in place."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 
 import srcset
-from selectolax.lexbor import LexborHTMLParser, LexborNode
+from justhtml import Element, JustHTML, Text
 
 from . import css
 from .resources import Resolver
-from .security import data_uri_allowed
-from .svg import PRESENTATION, Definitions
 
-_RESOURCE_ATTRIBUTES = {"src", "poster", "data", "background", "xlink:href", "href"}
+_PRESENTATION = {
+    "fill",
+    "stroke",
+    "filter",
+    "clip-path",
+    "mask",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+}
 
 
-def embed(tree: LexborHTMLParser, resolver: Resolver) -> str:
-    """Embed resources in place and return shared SVG definitions for the body."""
-    definitions = Definitions(resolver, {n.id for n in tree.css("[id]")})
-    for node in tree.root.traverse():
-        if node.tag == "link":
+def embed(tree: JustHTML, resolver: Resolver) -> None:
+    for node in tree.query("*"):
+        if node.name == "link":
+            _stylesheet(node, resolver)
             continue
-        if node.tag == "style":
+        if node.name == "style":
             # SVG styles can contain multiple text nodes separated by comments.
-            sheet = css.stylesheet(node.text(), resolver)
-            node.inner_html = ""
-            node.insert_child(sheet)
-        elif node.tag in ("pre", "textarea"):
-            # HTML drops one initial newline on each parse (nh3, then browser).
-            first = node.child
-            if first and first.is_text_node and first.text().startswith("\n"):
-                first.insert_before("\n\n")
-        _attributes(node, resolver, definitions)
-
-    # Replace links last so embedded CSS isn't rewritten a second time.
-    for link in tree.css("link"):
-        _stylesheet(link, resolver)
-    return definitions.markup()
+            text = "".join(child.text for child in node.children)
+            node.children.clear()
+            node.append_child(Text(css.stylesheet(text, resolver)))
+        elif node.name in ("pre", "textarea", "listing") and node.children:
+            # The browser discards one leading newline when parsing the output.
+            first = node.children[0]
+            if isinstance(first, Text) and first.data.startswith("\n"):
+                first.data = "\n" + first.data
+        _attributes(node, resolver)
 
 
-def _stylesheet(link: LexborNode, resolver: Resolver) -> None:
-    attrs = link.attributes
-    if "stylesheet" not in (attrs.get("rel") or "").lower().split():
-        return
-    sheet = css.linked_stylesheet(attrs.get("href"), resolver)
-    if sheet is None:
-        return
-    style = link.parser.create_node("style")
-    style.attrs["type"] = "text/css"
-    if attrs.get("media"):
-        style.attrs["media"] = attrs["media"]
-    style.insert_child(f"\n{sheet}\n")
-    link.replace_with(style)
+def _stylesheet(link: Element, resolver: Resolver) -> None:
+    attrs = link.attrs
+    if "stylesheet" in attrs.get("rel", "").lower().split():
+        sheet = css.linked_stylesheet(attrs.get("href"), resolver)
+        if sheet is not None:
+            style = Element("style", {"type": "text/css"}, link.namespace)
+            if attrs.get("media"):
+                style.attrs["media"] = attrs["media"]
+            style.append_child(Text(f"\n{sheet}\n"))
+            link.parent.replace_child(style, link)
+            return
+    link.parent.remove_child(link)
 
 
-def _attributes(node: LexborNode, resolver: Resolver, definitions: Definitions) -> None:
-    tag = node.tag
-    attrs = node.attributes
+def _attributes(node: Element, resolver: Resolver) -> None:
+    attrs = node.attrs
     # SVG 2 gives href precedence over its deprecated XLink spelling.
-    if "href" in attrs and "xlink:href" in attrs:
-        del node.attrs["xlink:href"]
-        del attrs["xlink:href"]
-    for name, value in attrs.items():
-        if not value:
-            continue
-        if name in ("href", "xlink:href") and value.startswith("#"):
-            continue
-        if name in ("href", "xlink:href") and tag == "use":
-            value = definitions.reference(value)
-        elif name == "href" and tag in ("a", "area"):
-            value = resolver.resolve(value)
-        elif name in _RESOURCE_ATTRIBUTES:
-            value = resolver.src(value)
+    if "href" in attrs:
+        attrs.pop("xlink:href", None)
+    for name, value in list(attrs.items()):
+        if name in ("href", "xlink:href"):
+            if value.startswith("#"):
+                continue
+            if node.name in ("a", "area"):
+                value = resolver.navigation(value)
+            elif node.name == "use":
+                # A use selects an element, not an image to encode as data.
+                value = resolver.local_fragment(value)
+            else:
+                value = _media(resolver.src(value))
+        elif name in ("src", "poster", "background"):
+            value = _media(resolver.src(value))
         elif name == "srcset":
-            value = _srcset(tag, value, resolver)
+            value = _srcset(value, resolver)
         elif name == "style":
             value = css.inline(value, resolver.css_url)
-        elif name in PRESENTATION:
+        elif name in _PRESENTATION:
             value = css.presentation_value(value, resolver.css_url)
         else:
             continue
-        node.attrs[name] = value
+        if value:
+            attrs[name] = value
+        else:
+            del attrs[name]
 
 
-def _srcset(tag: str, value: str, resolver: Resolver) -> str:
-    """Embed and check each candidate independently."""
+def _media(uri: str) -> str:
+    mime = uri[5:].partition(",")[0].partition(";")[0].strip().lower()
+    return (
+        uri
+        if mime.startswith(("image/", "audio/", "video/")) or mime == "text/vtt"
+        else ""
+    )
+
+
+def _srcset(value: str, resolver: Resolver) -> str:
+    """Embed each available candidate without changing its descriptors."""
     items = []
     for candidate in srcset.parse(value):
-        uri = resolver.src(candidate.url)
-        if "," not in uri or not data_uri_allowed(tag, uri):
+        uri = _media(resolver.src(candidate.url))
+        if "," not in uri:
             continue
         try:
             items.append(srcset.build([replace(candidate, url=uri)]))

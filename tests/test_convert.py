@@ -8,7 +8,7 @@ import pytest
 
 from unmhtml import Document, Resource, load_mhtml, to_standalone_html
 
-from .conftest import JPEG_BYTES, PNG_BYTES, page
+from .conftest import JPEG_BYTES, METADATA, PNG_BYTES, page
 
 BASE_URL = "https://example.com/page.html"
 
@@ -93,7 +93,7 @@ class TestDocumentEmbedding:
             head='<style type="text/css">\n\n</style>'
         )
 
-    def test_css_rewritten_as_stylesheet_but_not_as_opaque_resource(self):
+    def test_css_embedded_as_stylesheet_but_not_as_nested_document(self):
         css = b"p{background:url(bg.png)}"
         document = Document(
             html='<object data="a.css"></object><link rel="stylesheet" href="a.css">',
@@ -104,7 +104,7 @@ class TestDocumentEmbedding:
             base_url=BASE_URL,
         )
         result = to_standalone_html(document)
-        assert f'data="{data_uri("text/css", css)}"' in result
+        assert "<object></object>" in result
         assert f"url({PNG_DATA_URI})" in result
 
     def test_stylesheet_references_resolve_against_stylesheet_url(self):
@@ -169,7 +169,7 @@ class TestUnresolvedReferences:
         html = '<img src="missing.png" alt="x">'
         result = to_standalone_html(Document(html=html, base_url=BASE_URL))
 
-        assert 'src=""' in result
+        assert "src=" not in result
         assert 'src="missing.png"' not in result
 
     def test_unresolved_stylesheet_dropped(self):
@@ -229,7 +229,7 @@ class TestUnresolvedReferences:
         html = '<img src="fallback.png" srcset="missing.png 1x, other.png 2x">'
         result = to_standalone_html(Document(html=html, base_url=BASE_URL))
 
-        assert 'srcset=""' in result
+        assert "srcset=" not in result
         assert "missing.png" not in result
         assert "other.png" not in result
 
@@ -251,19 +251,19 @@ class TestUnresolvedReferences:
         html = "<video poster='missing.jpg' controls></video>"
         result = to_standalone_html(Document(html=html, base_url=BASE_URL))
 
-        assert 'poster=""' in result
+        assert "poster=" not in result
         assert "missing.jpg" not in result
 
     def test_unresolved_object_data_neutralized(self):
         html = '<object data="plugin.swf"></object>'
         result = to_standalone_html(Document(html=html, base_url=BASE_URL))
 
-        assert 'data=""' in result
+        assert "data=" not in result
         assert "plugin.swf" not in result
 
 
 class TestEmbeddingOrder:
-    """CSS references are resolved in context before HTML sanitization."""
+    """CSS references are resolved in context."""
 
     def test_absolute_css_url_embedded_not_stripped(self, sample_resources):
         html = "<style>.hero { background: url('https://example.com/pattern.png'); }</style>"
@@ -359,7 +359,7 @@ class TestSanitizationInvariant:
         assert "//evil.example" not in result
 
 
-class TestSanitization:
+class TestStaticDocument:
     def test_javascript_removed(self):
         html = (
             "<html><head><script src='app.js'></script></head>"
@@ -392,7 +392,7 @@ class TestSanitization:
 
         assert "<form>" in result
         assert '<input name="q">' in result
-        assert "action" not in result
+        assert "action=" not in result
         assert "<h1>Hi</h1>" in result
 
     def test_meta_removed(self):
@@ -405,7 +405,7 @@ class TestSanitization:
 
         assert result == page("Hi")
 
-    def test_sanitization_preserves_embedded_content(self, sample_resources):
+    def test_static_document_preserves_embedded_content(self, sample_resources):
         html = (
             "<html><head><link rel='stylesheet' href='style.css'></head>"
             "<body onload='x()'><h1>Hi</h1>"
@@ -485,16 +485,16 @@ class TestResourceUrls:
         result = to_standalone_html(
             Document('<img src="https://["><p>Text</p>', base_url=BASE_URL)
         )
-        assert result == page('<img src=""><p>Text</p>')
+        assert result == page("<img><p>Text</p>")
 
 
-def test_document_attributes_and_head_styles_survive_sanitization():
+def test_document_attributes_and_head_styles_survive_conversion():
     html = """<!doctype html><html class="js" lang="nl" onload="bad()"><head id="top">
     <meta charset="windows-1252"><style>html.js body.dark {color:white}</style></head>
     <body data-color="blue" dir="rtl" class="dark" onclick="bad()" style="background:url(pic.png)"><p>hé</p></body></html>"""
     result = to_standalone_html(Document(html, {"pic.png": Resource(b"x")}))
     assert result.startswith(
-        '<!doctype html>\n<html class="js" lang="nl"><head id="top"><meta charset="utf-8">'
+        f'<!DOCTYPE html><html class="js" lang="nl"><head id="top">{METADATA}'
     )
     assert "<style>html.js body.dark {color:white}</style></head>" in result
     assert (
@@ -510,7 +510,7 @@ def test_document_attributes_escape_markup_and_neutralize_missing_css():
     html = """<html data-state="&quot; onload=&quot;x" style="color:red;background:url(https://missing.example)">
     <body aria-label="&lt;title&gt;" onload="bad()">hi"""
     result = to_standalone_html(Document(html))
-    assert 'data-state="&quot; onload=&quot;x"' in result
+    assert """data-state='" onload="x'""" in result
     assert 'aria-label="&lt;title&gt;"' in result
     assert "color:red;" in result
     assert "missing.example" not in result

@@ -60,7 +60,7 @@ class TestSchemeSmuggling:
             ), scheme
 
     def test_smuggled_scheme_in_img_src(self):
-        assert convert('<img src="jav&#x09;ascript:alert(1)">') == page('<img src="">')
+        assert convert('<img src="jav&#x09;ascript:alert(1)">') == page("<img>")
 
 
 class TestDataUriPolicy:
@@ -101,9 +101,9 @@ class TestDataUriPolicy:
             '<a rel="noopener noreferrer">x</a>'
         )
 
-    def test_bare_data_uri_with_empty_media_type_kept(self):
+    def test_bare_data_uri_not_a_navigation_target(self):
         assert convert('<a href="data:,x">x</a>') == page(
-            '<a href="data:,x" rel="noopener noreferrer">x</a>'
+            '<a rel="noopener noreferrer">x</a>'
         )
 
 
@@ -126,16 +126,16 @@ class TestSvgAndUnknownElements:
             '<svg><path d="M0 0"></path></svg>'
         )
 
-    def test_unknown_element_unwrapped_children_kept(self):
+    def test_custom_element_and_children_kept_without_handlers(self):
         assert convert(
             '<my-widget onclick="x()" data-x="1"><b>keep</b></my-widget>'
-        ) == page("<b>keep</b>")
+        ) == page('<my-widget data-x="1"><b>keep</b></my-widget>')
 
 
 class TestSrcset:
     def test_smuggled_scheme_candidate_neutralized(self):
         assert convert('<img srcset="javascript:alert(1) 1x, ok.png 2x">') == page(
-            '<img srcset="">'
+            "<img>"
         )
 
     def test_relative_candidates_survive_and_embed(self):
@@ -225,7 +225,7 @@ class TestFormDefusal:
             '<form><button>Go</button><input type="text" value="v"></form>'
         )
 
-    def test_script_form_and_css_sanitized_together(self):
+    def test_script_form_and_css_rewritten_together(self):
         html = (
             '<style>@import "remote.css";p {color: red}</style>'
             "<script>run()</script>"
@@ -350,12 +350,12 @@ class TestDocumentShape:
             "<!DOCTYPE html>"
             "<html><head><title>t</title></head><body><h1>x</h1></body></html>"
         )
-        assert convert(html) == "<!DOCTYPE html>\n" + page("<h1>x</h1>")
+        assert convert(html) == "<!DOCTYPE html>" + page("<h1>x</h1>")
 
-    def test_legacy_doctype_re_emitted_verbatim(self):
+    def test_legacy_doctype_keeps_public_id(self):
         html = '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"><p>x</p>'
-        doctype = '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN">'
-        assert convert(html) == doctype + "\n" + page("<p>x</p>")
+        doctype = '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN">'
+        assert convert(html) == doctype + page("<p>x</p>")
 
     def test_fragment_gets_document_structure_without_adding_doctype(self):
         assert convert("<h1>x</h1>") == page("<h1>x</h1>")

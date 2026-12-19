@@ -10,6 +10,9 @@ and produces a single HTML string you can store, share, and view in a browser.
 It inlines stylesheets and embeds resources such as images and fonts as data
 URIs. The text stays searchable and selectable.
 
+**The output is still untrusted HTML.** Display it in a sandboxed iframe,
+not as part of your application's DOM. See [Viewing snapshots](#viewing-snapshots).
+
 unmhtml works from an existing capture. It doesn't run a browser, execute
 JavaScript, or fetch missing resources. For pages built with JavaScript,
 capture the rendered HTML after the content you want to preserve has loaded.
@@ -65,28 +68,35 @@ and omits missing ones.
 ## Output
 
 The result is a complete HTML document with a UTF-8 declaration. It keeps
-an original leading HTML doctype and preserves attributes such as `class`,
+the document’s doctype when present and preserves attributes such as `class`,
 `lang`, `dir`, and inline styles on `html`, `head`, and `body`. Relative links
 are made absolute using `base_url` when available.
 
-SVG images are embedded as data URIs. SVG `<use>` references work differently:
-they select elements in another document. unmhtml imports the referenced
-graphics and their local dependencies once, giving them unique IDs. It omits
-stylesheets from imported SVGs so their rules cannot affect the rest of the
-page. Icons that rely on those styles may look different.
+SVG images are embedded as data URIs. Inline SVG and references to local
+symbols such as `<use href="#star">` are preserved. External SVG sprites
+are not imported, so icons that depend on them will be missing.
 
 Resources missing from the capture, including images that never finished
 lazy loading, cannot be recovered during conversion.
 
-## Security
+## Viewing snapshots
 
-Every conversion removes scripts, event handlers, and form submission
-attributes. It also filters URLs and CSS that could load external resources.
+unmhtml produces a static rendering, **not sanitized markup**. It removes
+scripts, event handlers, automatic redirects and form submission attributes.
+It replaces the page's metadata with a UTF-8 declaration and a Content
+Security Policy that allows inline styles and embedded styles, images,
+fonts and media. It disables nested document sources and keeps ordinary
+links navigable.
 
-Sanitization alone doesn't isolate untrusted HTML or guarantee that a browser
-will make no network requests. Display untrusted captures in a sandboxed
-iframe without `allow-scripts` and use a Content Security Policy to restrict
-network access.
+The viewer is responsible for isolation. Serve snapshots from a separate
+origin and load them in a sandboxed iframe without script permissions:
+
+```html
+<iframe sandbox src="https://snapshots.example/page.html"></iframe>
+```
+
+The embedded policy cannot sandbox a document or prevent all navigation.
+Opening an untrusted file directly does not provide the iframe's isolation.
 
 ## API
 
@@ -97,7 +107,7 @@ network access.
 - `Resource(data, mime_type=None)` — resource bytes and an optional MIME type.
   If omitted, the type is inferred from the reference URL.
 - `to_standalone_html(document) -> str` — embed the captured resources and
-  return the sanitized HTML.
+  return the standalone document.
 
 ## License
 

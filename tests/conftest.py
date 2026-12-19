@@ -139,6 +139,13 @@ def sample_resources():
     }
 
 
+METADATA = (
+    '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'
+    "default-src 'none'; base-uri 'none'; form-action 'none'; "
+    "style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:\">"
+)
+
+
 def page(body: str = "", *, head: str = "") -> str:
     """Expected document around the content under test."""
-    return f'<html><head><meta charset="utf-8">{head}</head><body>{body}</body></html>'
+    return f"<html><head>{METADATA}{head}</head><body>{body}</body></html>"
