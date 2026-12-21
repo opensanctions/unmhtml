@@ -28,8 +28,7 @@ def embed(tree: JustHTML, resolver: Resolver) -> None:
             _stylesheet(node, resolver)
             continue
         if node.name == "style":
-            # SVG styles can contain multiple text nodes separated by comments.
-            text = "".join(child.text for child in node.children)
+            text = node.to_text(separator="", strip=False)
             node.children.clear()
             node.append_child(Text(css.stylesheet(text, resolver)))
         elif node.name in ("pre", "textarea", "listing") and node.children:
@@ -64,20 +63,20 @@ def _attributes(node: Element, resolver: Resolver) -> None:
             if value.startswith("#"):
                 continue
             if node.name in ("a", "area"):
-                value = resolver.navigation(value)
+                value = resolver.resolve(value)
             elif node.name == "use":
                 # A use selects an element, not an image to encode as data.
                 value = resolver.local_fragment(value)
             else:
-                value = _media(resolver.src(value))
+                value = resolver.src(value)
         elif name in ("src", "poster", "background"):
-            value = _media(resolver.src(value))
+            value = resolver.src(value)
         elif name == "srcset":
             value = _srcset(value, resolver)
         elif name == "style":
-            value = css.inline(value, resolver.css_url)
+            value = css.inline(value, resolver)
         elif name in _PRESENTATION:
-            value = css.presentation_value(value, resolver.css_url)
+            value = css.presentation_value(value, resolver)
         else:
             continue
         if value:
@@ -86,20 +85,11 @@ def _attributes(node: Element, resolver: Resolver) -> None:
             del attrs[name]
 
 
-def _media(uri: str) -> str:
-    mime = uri[5:].partition(",")[0].partition(";")[0].strip().lower()
-    return (
-        uri
-        if mime.startswith(("image/", "audio/", "video/")) or mime == "text/vtt"
-        else ""
-    )
-
-
 def _srcset(value: str, resolver: Resolver) -> str:
     """Embed each available candidate without changing its descriptors."""
     items = []
     for candidate in srcset.parse(value):
-        uri = _media(resolver.src(candidate.url))
+        uri = resolver.src(candidate.url)
         if "," not in uri:
             continue
         try:

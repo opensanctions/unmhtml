@@ -81,12 +81,12 @@ lazy loading, cannot be recovered during conversion.
 
 ## Viewing snapshots
 
-unmhtml produces a static rendering, **not sanitized markup**. It removes
-scripts, event handlers, automatic redirects and form submission attributes.
-It replaces the page's metadata with a UTF-8 declaration and a Content
-Security Policy that allows inline styles and embedded styles, images,
-fonts and media. It disables nested document sources and keeps ordinary
-links navigable.
+unmhtml removes script elements, event handlers, automatic redirects and
+nested document sources. It preserves form attributes and does not filter
+link destinations by scheme. **The result is not sanitized markup.**
+
+The embedded Content Security Policy blocks scripts and form submissions
+and allows inline styles and embedded styles, images, fonts and media.
 
 The viewer is responsible for isolation. Serve snapshots from a separate
 origin and load them in a sandboxed iframe without script permissions:

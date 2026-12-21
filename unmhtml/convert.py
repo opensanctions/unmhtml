@@ -1,17 +1,8 @@
-"""Turn a captured page into a static document, not trusted HTML."""
+"""Convert a captured page to standalone HTML."""
 
 from __future__ import annotations
 
-from justhtml import (
-    Decide,
-    Drop,
-    DropAttrs,
-    DropComments,
-    Element,
-    Empty,
-    JustHTML,
-    SetAttrs,
-)
+from justhtml import Drop, DropAttrs, Element, JustHTML
 
 from .document import Document
 from .embed import embed
@@ -31,29 +22,12 @@ def to_standalone_html(document: Document) -> str:
         document.html,
         sanitize=False,
         transforms=[
-            DropComments(),
-            Drop(
-                "script, noscript, base, meta, title, frame, param, portal, fencedframe"
-            ),
-            Drop("animate, animateMotion, animateTransform, set, discard"),
-            Decide("*", lambda n: Decide.UNWRAP if "<" in n.name else Decide.KEEP),
+            Drop("script, noscript, base, meta[charset], meta[http-equiv]"),
+            DropAttrs("*", patterns=("on*",)),
             DropAttrs(
-                "*", patterns=("on*", "autofocus", "autoplay", "ping", "attributionsrc")
+                "iframe, frame, embed, object, portal, fencedframe",
+                patterns=("src", "srcdoc", "data"),
             ),
-            DropAttrs(
-                "form",
-                patterns=("action", "method", "enctype", "target", "accept-charset"),
-            ),
-            DropAttrs(
-                "button, input",
-                patterns=("formaction", "formmethod", "formenctype", "formtarget"),
-            ),
-            # Keep the space occupied by nested documents, not their content.
-            DropAttrs(
-                "iframe, embed, object", patterns=("src", "srcdoc", "data", "codebase")
-            ),
-            Empty("iframe"),
-            SetAttrs("a, area", rel="noopener noreferrer"),
         ],
     )
     embed(tree, Resolver(document.resources, document.base_url))

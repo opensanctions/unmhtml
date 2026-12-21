@@ -32,9 +32,12 @@ def test_svg_files_are_images_not_sources_of_imported_elements():
     )
 
 
-def test_embedded_sprite_and_animated_reference_are_not_imported():
+def test_svg_titles_and_animations_survive_without_importing_sprites():
+    animation = '<animate attributeName="opacity" from="0" to="1" dur="1s"></animate>'
     html = (
-        '<svg><use href="data:image/svg+xml,%3Csvg/%3E#icon">'
-        '<set attributeName="href" to="other.svg#icon"/></use></svg>'
+        '<svg><title>Star</title><use href="data:image/svg+xml,%3Csvg/%3E#icon">'
+        f"{animation}</use></svg>"
     )
-    assert to_standalone_html(Document(html)) == page("<svg><use></use></svg>")
+    assert to_standalone_html(Document(html)) == page(
+        f"<svg><title>Star</title><use>{animation}</use></svg>"
+    )

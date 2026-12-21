@@ -38,17 +38,3 @@ def test_source_srcset_drops_only_unusable_candidates():
         '<picture><source srcset="data:image/png;base64,eA== 200w 100h, '
         'data:image/png;base64,eQ== 700w"><img></picture>'
     )
-
-
-def test_srcset_applies_data_uri_policy_to_every_candidate():
-    document = Document(
-        '<img srcset="data:text/html,hi 1x, data:image/png;base64,eA== 2x, '
-        "DaTa:application/javascript,void(0) 3x, page.html 4x, "
-        'data:image/png;base64,eQ== 5x">',
-        {BASE_URL + "page.html": Resource(b"<p>hi", "text/html")},
-        BASE_URL,
-    )
-
-    assert to_standalone_html(document) == page(
-        '<img srcset="data:image/png;base64,eA== 2x, data:image/png;base64,eQ== 5x">'
-    )

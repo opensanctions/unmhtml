@@ -137,3 +137,52 @@ def test_import_without_whitespace_remains_a_valid_import():
     assert rule.lower_at_keyword == "import"
     assert text.startswith("@import/**/ url(data:text/css;base64,")
     assert text.endswith(" layer(colors) supports(display:grid) screen;")
+
+
+def test_unavailable_urls_are_emptied_without_losing_other_styles():
+    html = (
+        r'<style>@\69mport "missing.css";p{background:url(//example.org/p.png);fill:url(#paint)}</style>'
+        '<p style="background:url(missing.png);color:red">Text</p>'
+    )
+    result = unescape(to_standalone_html(Document(html, base_url=PAGE)))
+    assert result.count('url("")') == 2
+    assert "fill:url(#paint)" in result and "color:red" in result
+    assert "missing.css" not in result
+
+
+def test_existing_data_import_is_rewritten_before_embedding():
+    sheet = b'@import "missing.css";p{background:url(missing.png);color:red}'
+    encoded = base64.b64encode(sheet).decode()
+    html = f'<style>@import "data:text/css;base64,{encoded}";</style>'
+    result = to_standalone_html(Document(html))
+    match = re.search(r"data:text/css;base64,([^)]+)", result)
+    assert match
+    assert base64.b64decode(match[1]) == b'p{background:url("");color:red}'
+
+
+def test_import_cycle_omits_only_the_repeated_import():
+    resources = {
+        "a.css": Resource(b'@import "b.css";a{color:red}'),
+        "b.css": Resource(b'@import "a.css";b{color:blue}'),
+    }
+    html = '<link rel="stylesheet" href="a.css">'
+    result = to_standalone_html(Document(html, resources))
+    assert "a{color:red}" in result
+    assert base64.b64encode(b"b{color:blue}").decode() in result
+
+
+def test_linked_sheet_cannot_close_the_style_element():
+    sheet = Resource(b'p::before {content: "</style><p>not markup</p>"}')
+    html = '<link rel="stylesheet" href="sheet.css"><p>Original</p>'
+    result = to_standalone_html(Document(html, {"sheet.css": sheet}))
+    assert result.count("</style>") == 1
+    assert result.endswith("</style></head><body><p>Original</p></body></html>")
+
+
+def test_mime_parameters_do_not_become_css():
+    mime = "image/png;base64,x);background:url(//example.org/leak"
+    html = "<style>p{background:url(image.png)}</style>"
+    document = Document(html, {"image.png": Resource(IMAGE.data, mime)})
+    assert to_standalone_html(document) == page(
+        head=f"<style>p{{background:url({URI})}}</style>"
+    )
